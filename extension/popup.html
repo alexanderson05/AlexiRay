@@ -2,16 +2,16 @@
 <html lang="en" dir="ltr">
 <head>
   <meta charset="utf-8">
-  <title>V2 Client</title>
+  <title>AlexiRay</title>
   <link rel="stylesheet" href="popup.css">
 </head>
 <body>
 <div id="app">
 
   <header>
-    <canvas id="logo" width="88" height="88"></canvas>
+    <img id="logo" src="icons/icon128.png" alt="AlexiRay">
     <div class="brand">
-      <h1>V2 Client</h1>
+      <h1>AlexiRay</h1>
       <div class="credit"><span class="spark">&#10022;</span> Designed by Alex Project</div>
     </div>
     <button id="langBtn" class="icon-btn" title="Language">EN</button>
@@ -105,6 +105,8 @@
     <div id="tab-settings" class="tab" hidden>
       <label class="fld"><span data-i18n="s_language"></span>
         <select id="sLang"><option value="fa">فارسی</option><option value="en">English</option></select></label>
+      <label class="fld"><span data-i18n="s_core"></span>
+        <select id="sCore"><option value="xray">Xray-core</option><option value="sing-box">Sing-box</option></select></label>
       <label class="fld"><span data-i18n="s_mode"></span>
         <select id="sMode"><option value="global" data-i18n="mode_global"></option><option value="bypass-ir" data-i18n="mode_ir"></option></select></label>
       <label class="fld"><span data-i18n="s_port"></span>
@@ -127,7 +129,7 @@
       <button id="resetBtn" class="btn danger" data-i18n="s_reset"></button>
       <div class="about card">
         <div class="k" data-i18n="s_about"></div>
-        <div class="big">V2 Client <span id="verTag"></span></div>
+        <div class="big">AlexiRay <span id="verTag"></span></div>
         <div class="credit lg"><span class="spark">&#10022;</span> Designed by Alex Project</div>
         <a href="https://github.com/alexanderson05/v2ray-Extension" target="_blank" rel="noopener">github.com/alexanderson05/v2ray-Extension</a>
       </div>
@@ -153,7 +155,6 @@
 <script src="i18n.js"></script>
 <script src="common.js"></script>
 <script src="parser.js"></script>
-<script src="logo.js"></script>
 <script src="popup.js"></script>
 </body>
 </html>

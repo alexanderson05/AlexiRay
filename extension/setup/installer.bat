@@ -1,23 +1,23 @@
 @echo off
-title V2 Client - Setup
+title AlexiRay - Setup
 set "SELF=%~f0"
 powershell -NoProfile -ExecutionPolicy Bypass -Command "$t=[IO.File]::ReadAllText($env:SELF); Invoke-Expression $t.Substring($t.IndexOf('#'+'PS-START'))"
 echo.
 pause
 exit /b
 #PS-START
-# V2 Client - one-time helper setup (Windows). Designed by Alex Project.
+# AlexiRay - one-time helper setup (Windows). Designed by Alex Project.
 # This script is plain text: you can open it in Notepad and read everything it does.
-# It (1) writes the helper script, (2) makes sure Python is available,
-# (3) tells Chrome where the helper is. Nothing is installed system-wide.
+# It (1) writes the helper script (and copies bundled Xray-core if present),
+# (2) makes sure Python is available, (3) tells Chrome where the helper is.
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 try {
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
     $ExtId = '@@EXT_ID@@'
-    $Dir = Join-Path $env:LOCALAPPDATA 'V2Client'
+    $Dir = Join-Path $env:LOCALAPPDATA 'AlexiRay'
     Write-Host ''
-    Write-Host '  V2 Client - helper setup' -ForegroundColor Cyan
+    Write-Host '  AlexiRay - helper setup' -ForegroundColor Cyan
     Write-Host '  Designed by Alex Project' -ForegroundColor DarkGray
     Write-Host ''
     New-Item -ItemType Directory -Force -Path $Dir | Out-Null
@@ -25,6 +25,16 @@ try {
     Write-Host '  [1/3] Writing helper...'
     $hostB64 = '@@HOST_B64@@'
     [IO.File]::WriteAllBytes((Join-Path $Dir 'host.py'), [Convert]::FromBase64String($hostB64))
+    $CoreDst = Join-Path $Dir 'core'
+    New-Item -ItemType Directory -Force -Path $CoreDst | Out-Null
+    $SelfDir = Split-Path -Parent $env:SELF
+    foreach ($cand in @((Join-Path $SelfDir 'core'), (Join-Path (Split-Path -Parent $SelfDir) 'core'))) {
+        if (Test-Path (Join-Path $cand 'xray.exe')) {
+            Write-Host '        Copying bundled Xray-core...'
+            Copy-Item (Join-Path $cand '*') $CoreDst -Force
+            break
+        }
+    }
 
     Write-Host '  [2/3] Checking Python...'
     function Test-Py($exe) {
@@ -63,30 +73,30 @@ try {
 
     Write-Host '  [3/3] Registering with Chrome...'
     $bat = Join-Path $Dir 'host.bat'
-    [IO.File]::WriteAllText($bat, ("@echo off`r`n`"" + $py + "`" `"" + (Join-Path $Dir 'host.py') + "`"`r`n"), [Text.Encoding]::ASCII)
+    [IO.File]::WriteAllText($bat, ("@echo off`r`nchcp 65001 >nul`r`n`"" + $py + "`" `"" + (Join-Path $Dir 'host.py') + "`"`r`n"), (New-Object Text.UTF8Encoding($false)))
     $batEsc = $bat.Replace('\', '\\')
     $json = @"
 {
-  "name": "com.v2client.host",
-  "description": "V2 Client native host",
+  "name": "com.alexiray.host",
+  "description": "AlexiRay native host",
   "path": "$batEsc",
   "type": "stdio",
   "allowed_origins": ["chrome-extension://$ExtId/"]
 }
 "@
-    $manifest = Join-Path $Dir 'com.v2client.host.json'
+    $manifest = Join-Path $Dir 'com.alexiray.host.json'
     [IO.File]::WriteAllText($manifest, $json, (New-Object Text.UTF8Encoding($false)))
     foreach ($root in @(
         'HKCU:\Software\Google\Chrome\NativeMessagingHosts',
         'HKCU:\Software\Microsoft\Edge\NativeMessagingHosts',
         'HKCU:\Software\BraveSoftware\Brave-Browser\NativeMessagingHosts',
         'HKCU:\Software\Chromium\NativeMessagingHosts')) {
-        $k = Join-Path $root 'com.v2client.host'
+        $k = Join-Path $root 'com.alexiray.host'
         New-Item -Path $k -Force | Out-Null
         Set-ItemProperty -Path $k -Name '(default)' -Value $manifest
     }
     Write-Host ''
-    Write-Host '  Done! Go back to the V2 Client extension and press "Check again".' -ForegroundColor Green
+    Write-Host '  Done! Go back to the AlexiRay extension and press "Check again".' -ForegroundColor Green
 } catch {
     Write-Host ''
     Write-Host ('  Setup failed: ' + $_.Exception.Message) -ForegroundColor Red

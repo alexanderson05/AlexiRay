@@ -1,15 +1,16 @@
 // V2 Client - shared helpers (used by the service worker and the popup).
 // Designed by Alex Project.
 
-const HOST_NAME = 'com.v2client.host';
+const HOST_NAME = 'com.alexiray.host';
 const HOST_MIN = '2.0.0';
 const GITHUB_URL = 'https://github.com/alexanderson05/v2ray-Extension';
 
 const DEFAULTS = {
   servers: [], subs: [], activeId: null, connected: false, connectedAt: 0,
-  lang: 'fa', mode: 'global', socksPort: 10808, directDomains: [],
+  lang: 'fa', core: 'xray', mode: 'global', socksPort: 10808, directDomains: [],
   autoConnect: false, autoUpdateCore: true, subInterval: 6,
-  coreCheckedAt: 0, setupDone: false, pings: {}, logs: [], coreVersion: '', hostVersion: '',
+  coreCheckedAt: 0, setupDone: false, pings: {}, logs: [],
+  coreVersion: '', xrayVersion: '', singboxVersion: '', hostVersion: '',
 };
 
 const getState = () => chrome.storage.local.get(DEFAULTS);

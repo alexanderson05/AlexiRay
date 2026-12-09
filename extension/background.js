@@ -1,5 +1,5 @@
-// V2 Client - background service worker. Designed by Alex Project.
-importScripts('common.js', 'parser.js', 'logo.js');
+// AlexiRay - background service worker. Designed by Alex Project.
+importScripts('common.js', 'parser.js');
 
 const setBadge = (on) => {
   chrome.action.setBadgeText({ text: on ? 'ON' : '' });
@@ -14,16 +14,14 @@ async function scheduleAlarms() {
 }
 
 chrome.runtime.onInstalled.addListener(async (d) => {
-  await setToolbarIcon();
   await scheduleAlarms();
   if (d.reason === 'install') {
-    addLog('info', 'V2 Client installed');
+    addLog('info', 'AlexiRay installed');
     try { await chrome.action.openPopup(); } catch (e) { /* needs a focused window; ignore */ }
   }
 });
 
 chrome.runtime.onStartup.addListener(async () => {
-  await setToolbarIcon();
   await scheduleAlarms();
   await health();
 });
@@ -46,9 +44,17 @@ async function connect(id) {
   if (ctl.levelOfControl === 'not_controllable') {
     throw new Error('Chrome\'s proxy is locked by a policy on this computer.');
   }
-  addLog('info', `Connecting to "${server.name}" (${server.protocol}/${server.net}/${server.security})...`);
+  let core = st.core || 'xray';
+  if ((server.protocol === 'hysteria2' || server.protocol === 'tuic') && core === 'xray') {
+    core = 'sing-box';
+    addLog('info', `Protocol ${server.protocol.toUpperCase()} requires Sing-box; using Sing-box for this connection`);
+  } else if ((server.net === 'xhttp' || server.net === 'splithttp') && core === 'sing-box') {
+    core = 'xray';
+    addLog('info', 'Transport XHTTP requires Xray; using Xray for this connection');
+  }
+  addLog('info', `Connecting to "${server.name}" (${server.protocol}/${server.net}/${server.security}) via ${core}...`);
   const r = await nativeCall({
-    action: 'start', server, socksPort: st.socksPort, mode: st.mode, directDomains: st.directDomains,
+    action: 'start', core, server, socksPort: st.socksPort, mode: st.mode, directDomains: st.directDomains,
   }, { timeoutMs: 40000 });
   if (!r.ok) {
     addLog('error', `Start failed [${r.code}]: ${r.error}`);

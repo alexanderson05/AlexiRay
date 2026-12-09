@@ -85,8 +85,8 @@ function renderLogs() {
 function diagnostics() {
   const m = chrome.runtime.getManifest();
   const lines = [
-    `V2 Client ${m.version_name || m.version}`,
-    `Helper: ${S.hostVersion || '-'} | Xray: ${S.coreVersion || '-'}`,
+    `AlexiRay ${m.version_name || m.version}`,
+    `Helper: ${S.hostVersion || '-'} | Core: ${S.core || 'xray'} | Xray: ${S.xrayVersion || '-'} | Sing-box: ${S.singboxVersion || '-'}`,
     `Browser: ${navigator.userAgent}`,
     `Mode: ${S.mode} | Port: ${S.socksPort} | Connected: ${S.connected}`,
     `Servers: ${S.servers.length} | Subscriptions: ${S.subs.length}`,
@@ -150,32 +150,38 @@ async function runBoot() {
     await setState({ hostVersion: hello.hostVersion });
     addLog('ok', `Helper v${hello.hostVersion} detected (${hello.os} ${hello.arch}, Python ${hello.python})`);
 
+    const core = S.core || 'xray';
+    const coreLabel = core === 'sing-box' ? 'Sing-box' : 'Xray';
     setStep('core', 'run');
-    const cs = await nativeCall({ action: 'core_status' }, { timeoutMs: 20000 });
+    const cs = await nativeCall({ action: 'core_status', core }, { timeoutMs: 20000 });
     let version = cs.version;
+    let xv = cs.xrayVersion || S.xrayVersion || '';
+    let sv = cs.singboxVersion || S.singboxVersion || '';
     if (!cs.installed) {
       $('#bootMsg').textContent = t('downloading');
-      addLog('info', 'Xray core not found - downloading the latest release...');
-      const up = await nativeCall({ action: 'core_update', force: true }, { timeoutMs: 240000, onProgress });
+      addLog('info', `${coreLabel} not found - downloading the latest release...`);
+      const up = await nativeCall({ action: 'core_update', core, force: true }, { timeoutMs: 240000, onProgress });
       $('#bootBar').hidden = true; $('#bootMsg').textContent = '';
       if (!up.ok) return bootFail('core', up.error || up.code);
       version = up.version;
-      setStep('core', 'ok', 'Xray v' + version);
+      if (core === 'sing-box') sv = version; else xv = version;
+      setStep('core', 'ok', `${coreLabel} v${version}`);
       setStep('update', 'ok', t('latest'));
-      addLog('ok', `Xray ${version} installed` + (up.verified ? ' (SHA-256 verified)' : ''));
+      addLog('ok', `${coreLabel} ${version} installed` + (up.verified ? ' (SHA-256 verified)' : ''));
     } else {
-      setStep('core', 'ok', 'Xray v' + version);
-      addLog('ok', 'Xray core detected: v' + version);
+      setStep('core', 'ok', `${coreLabel} v${version}`);
+      addLog('ok', `${coreLabel} detected: v${version}`);
       if (S.autoUpdateCore) {
         setStep('update', 'run');
         let up;
-        try { up = await nativeCall({ action: 'core_update' }, { timeoutMs: 240000, onProgress }); }
+        try { up = await nativeCall({ action: 'core_update', core }, { timeoutMs: 240000, onProgress }); }
         catch (e) { up = { ok: false, error: e.message }; }
         $('#bootBar').hidden = true; $('#bootMsg').textContent = '';
         if (up.ok && up.updated) {
           version = up.version;
+          if (core === 'sing-box') sv = version; else xv = version;
           setStep('update', 'ok', t('updated') + ' v' + version);
-          addLog('ok', 'Xray core updated to v' + version);
+          addLog('ok', `${coreLabel} updated to v${version}`);
           if (up.wasRunning && S.connected) await bg({ type: 'connect', id: S.activeId });
         } else if (up.ok) {
           setStep('update', up.warn ? 'warn' : 'ok', up.warn ? t('offline_ok') : t('latest'));
@@ -186,7 +192,7 @@ async function runBoot() {
         }
       } else setStep('update', 'ok', t('skipped'));
     }
-    await setState({ setupDone: true, coreCheckedAt: Date.now(), coreVersion: version });
+    await setState({ setupDone: true, coreCheckedAt: Date.now(), coreVersion: version, xrayVersion: xv, singboxVersion: sv });
     setStep('ready', 'ok');
     $('#readyBox').hidden = false;
     addLog('ok', 'All set - helper and core are ready');
@@ -222,9 +228,9 @@ async function downloadInstaller() {
   const b64 = btoa(bin);
   const out = tpl.replace('@@EXT_ID@@', () => chrome.runtime.id).replace('@@HOST_B64@@', () => b64).replace(/\r?\n/g, '\r\n');
   const url = 'data:application/octet-stream;base64,' + btoa(unescape(encodeURIComponent(out)));
-  lastDownloadId = await chrome.downloads.download({ url, filename: 'V2Client-Setup.bat', conflictAction: 'overwrite', saveAs: false });
+  lastDownloadId = await chrome.downloads.download({ url, filename: 'AlexiRay-Setup.bat', conflictAction: 'overwrite', saveAs: false });
   $('#dlShow').hidden = false;
-  addLog('info', 'Setup file downloaded: V2Client-Setup.bat');
+  addLog('info', 'Setup file downloaded: AlexiRay-Setup.bat');
 }
 
 // ------------------------------------------------------------------ rendering (main screen)
@@ -244,7 +250,8 @@ function renderHero() {
   st.textContent = busy ? t('connecting') : (on ? t('connected') : t('disconnected'));
   st.classList.toggle('on', on && !busy);
   const act = S.servers.find((s) => s.id === S.activeId);
-  $('#active').textContent = act ? `${act.name} · ${act.protocol.toUpperCase()}` : t('no_server');
+  const coreName = (S.core || 'xray') === 'sing-box' ? 'Sing-box' : 'Xray';
+  $('#active').textContent = act ? `${act.name} · ${act.protocol.toUpperCase()} · ${coreName}` : t('no_server');
   $('#realBtn').hidden = !on;
   $('#realBtn').textContent = t('real_delay');
   if (!on) $('#realOut').textContent = '';
@@ -311,12 +318,13 @@ function renderSubs() {
 
 function renderSettingsInfo() {
   const m = chrome.runtime.getManifest();
-  $('#vers').textContent = `Extension v${m.version} · Helper v${S.hostVersion || '-'} · Xray v${S.coreVersion || '-'}`;
+  $('#vers').textContent = `Ext v${m.version} · Helper v${S.hostVersion || '-'} · Xray v${S.xrayVersion || '-'} · Sing-box v${S.singboxVersion || '-'}`;
   $('#verTag').textContent = 'v' + (m.version_name || m.version);
 }
 
 function fillSettings() {
   $('#sLang').value = LANG;
+  $('#sCore').value = S.core || 'xray';
   $('#sMode').value = S.mode;
   $('#sPort').value = S.socksPort;
   $('#sBypass').value = (S.directDomains || []).join('\n');
@@ -460,6 +468,31 @@ async function addFromInput() {
 function bind() {
   $('#langBtn').onclick = () => setLang(LANG === 'fa' ? 'en' : 'fa');
   $('#sLang').onchange = (e) => setLang(e.target.value);
+  $('#sCore').onchange = async (e) => {
+    const core = e.target.value;
+    await setState({ core }); S.core = core; renderHero();
+    const msg = $('#coreMsg'); msg.textContent = '...';
+    try {
+      const cs = await nativeCall({ action: 'core_status', core }, { timeoutMs: 15000 });
+      await setState({ xrayVersion: cs.xrayVersion || '', singboxVersion: cs.singboxVersion || '' });
+      if (!cs.installed) {
+        const up = await nativeCall({ action: 'core_update', core, force: true }, { timeoutMs: 240000, onProgress: (m) => { msg.textContent = m.msg; } });
+        if (!up.ok) throw new Error(up.error || up.code);
+        const patch = { coreVersion: up.version, coreCheckedAt: Date.now() };
+        if (core === 'sing-box') patch.singboxVersion = up.version; else patch.xrayVersion = up.version;
+        await setState(patch);
+        msg.textContent = `${t('core_updated')} v${up.version}`;
+        addLog('ok', `${core} v${up.version} installed`);
+      } else {
+        msg.textContent = `${core === 'sing-box' ? 'Sing-box' : 'Xray'} v${cs.version}`;
+      }
+      if (S.connected) await reconnect();
+    } catch (err) {
+      msg.textContent = err.message;
+      toast(err.message, 'err');
+      addLog('error', 'Core switch failed: ' + err.message);
+    }
+  };
   $('#power').onclick = toggle;
   $('#realBtn').onclick = realDelay;
   $('#pingBtn').onclick = testAll;
@@ -494,17 +527,20 @@ function bind() {
   $('#sAutoConnect').onchange = (e) => setState({ autoConnect: e.target.checked });
   $('#sAutoCore').onchange = (e) => setState({ autoUpdateCore: e.target.checked });
   $('#coreCheck').onclick = async () => {
+    const core = S.core || 'xray';
     const msg = $('#coreMsg'); msg.textContent = '...';
     try {
-      const r = await nativeCall({ action: 'core_update' }, { timeoutMs: 240000, onProgress: (m) => { msg.textContent = m.msg; } });
+      const r = await nativeCall({ action: 'core_update', core }, { timeoutMs: 240000, onProgress: (m) => { msg.textContent = m.msg; } });
       if (!r.ok) throw new Error(r.error || r.code);
-      await setState({ coreVersion: r.version, coreCheckedAt: Date.now() });
+      const patch = { coreVersion: r.version, coreCheckedAt: Date.now() };
+      if (core === 'sing-box') patch.singboxVersion = r.version; else patch.xrayVersion = r.version;
+      await setState(patch);
       msg.textContent = r.updated ? `${t('core_updated')} v${r.version}` : (r.warn || `${t('core_up_to_date')} (v${r.version})`);
       addLog(r.warn ? 'warn' : 'ok', msg.textContent);
       if (r.updated && r.wasRunning && S.connected) reconnect();
     } catch (e) { msg.textContent = e.message; addLog('error', 'Core update failed: ' + e.message); }
   };
-  $('#rerun').onclick = async () => { try { await downloadInstaller(); toast('V2Client-Setup.bat', 'ok'); } catch (e) { toast(e.message, 'err'); } };
+  $('#rerun').onclick = async () => { try { await downloadInstaller(); toast('AlexiRay-Setup.bat', 'ok'); } catch (e) { toast(e.message, 'err'); } };
   $('#resetBtn').onclick = async () => {
     if (!confirm(t('s_reset_confirm'))) return;
     if (S.connected) await bg({ type: 'disconnect' });
@@ -544,7 +580,6 @@ async function silentCheck() {
 async function init() {
   S = await getState();
   LANG = S.lang || 'fa';
-  drawLogo($('#logo').getContext('2d'), 88);
   bind();
   applyLang();
   fillSettings();

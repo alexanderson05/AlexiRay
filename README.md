@@ -1,52 +1,62 @@
 <div align="center">
 
-# V2 Client
+<img src="assets/logo.png" alt="AlexiRay Logo" width="128" height="128" />
 
-**V2Ray / Xray client for Chrome — paste a subscription, pick a server, connect.**
+# AlexiRay
+
+**Chrome-only V2Ray / Xray & Sing-box client with a Fluffy Liquid Glass UI.**
 
 ✦ *Designed by Alex Project* ✦
 
+[![Version](https://img.shields.io/badge/version-2.0.0-7c5cff?style=flat-square)](https://github.com/alexanderson05/v2ray-Extension/releases)
+[![Cores](https://img.shields.io/badge/cores-Xray%20%7C%20Sing--box-00d4ff?style=flat-square)](https://github.com/alexanderson05/v2ray-Extension)
+[![License](https://img.shields.io/badge/license-MIT-22c55e?style=flat-square)](LICENSE)
+
 </div>
 
-Only Chrome's own traffic goes through the tunnel; the rest of your system is untouched.
+---
+
+**AlexiRay** routes **only Chrome's traffic** through your proxy tunnel using Chrome's native `chrome.proxy` API — your Windows system proxy and other apps remain completely untouched.
 
 ## Features
 
-- Subscription links (Base64 / plain, usage and expiry shown when the provider sends them) and single configs
-- `vless://`, `vmess://`, `trojan://`, `ss://` — TCP, WS, gRPC, HTTP/2, HTTPUpgrade, XHTTP, TLS and REALITY
-- One-click connect, server search, **TCP ping for all servers**, sort by ping, **real delay** through the proxy
-- Routing modes: Global, or **Bypass Iran** (`.ir` domains + Iranian IPs go direct), plus your own always-direct domains
-- **Automatic Xray core download and updates** (SHA-256 verified) — nothing to download by hand
-- Auto-update of subscriptions, optional auto-reconnect, safety watchdog (never leaves Chrome with a dead proxy)
-- **Log panel** at the bottom with one-click *Copy* for bug reports
-- Persian and English interface
+- **Chrome-Only Tunneling**: Proxies only Google Chrome (and Chromium-based browsers) via local SOCKS5 without modifying system-wide proxy settings.
+- **Dual-Core Engine (`Xray-core` & `Sing-box`)**:
+  - Switch between **Xray-core** and **Sing-box** directly in Settings.
+  - **Pre-bundled Xray-core** (`extension/core/`) included out of the box so it's ready right away, plus automatic GitHub updates (SHA-256 verified for Xray) for both cores.
+  - Smart auto-selection: `hysteria2://` & `tuic://` automatically use Sing-box; `xhttp` automatically uses Xray.
+- **Supported Protocols & Transports**:
+  - `vless://`, `vmess://`, `trojan://`, `ss://`, `hysteria2://` (`hy2://`), `tuic://`
+  - TCP, WebSocket (`ws`), gRPC, HTTP/2 (`h2`), HTTPUpgrade, XHTTP, TLS, uTLS, and REALITY
+- **Subscriptions & Configs**:
+  - Paste single config links or Base64/plain subscription URLs.
+  - Shows data usage bar and expiry date when provided by the server, with scheduled auto-updates.
+- **Fluffy Liquid Glass UI**:
+  - Frosted translucent glassmorphism, soft ambient glow, pill controls, dark theme, and full **Persian (فارسی)** & **English** support.
+- **Tools & Safety**:
+  - Multi-threaded **TCP Ping** for all servers, sort by ping, and **Real Delay** test through the active tunnel.
+  - Routing modes: **Global**, **Bypass Iran** (`.ir` + Iranian IPs direct), and custom always-direct domains.
+  - Built-in **Watchdog** (never leaves Chrome stuck on a dead proxy) and **Log Drawer** with one-click copy.
 
-## Install
+## Installation (v2.0.0)
 
-1. Download the ZIP from **Releases** and extract it (or clone this repo and use the `extension` folder).
-2. Open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked** and choose the extracted folder (the one that contains `manifest.json`).
-3. Click the V2 Client icon. The extension checks for its helper and the Xray core:
-   - If the helper is missing you get a **one-time setup**: press *Download setup file*, double-click it, then the window detects it automatically. Chrome cannot start programs by itself, so this single step is unavoidable.
-   - The Xray core is then downloaded and kept up to date automatically, and a **"Everything is ready"** confirmation appears.
-4. Paste your subscription link or configs in **Add**, pick a server, press the power button.
+1. Download the `AlexiRay-v2.0.0.zip` from **[Releases](https://github.com/alexanderson05/v2ray-Extension/releases)** and extract it (or clone this repository).
+2. Open `chrome://extensions`, enable **Developer mode**, click **Load unpacked**, and select the `extension` folder (the one containing `manifest.json`).
+3. Click the **AlexiRay** icon in Chrome:
+   - On first run, click **Download setup file** (`AlexiRay-Setup.bat`) and double-click it once to register the lightweight Native Messaging helper (`%LOCALAPPDATA%\AlexiRay`).
+   - Return to the popup and click **Check again** — Xray-core is detected/updated automatically and you're ready to go.
+4. Open the **Add** tab, paste your subscription link or configs, pick a server, and press the power button.
 
-The setup file is plain text (open it in Notepad). It writes the helper to `%LOCALAPPDATA%\V2Client`, uses your Python 3.8+ or downloads a private copy, and registers the helper with Chrome (Edge, Brave and Chromium too). Nothing is installed system-wide.
+> **Note:** If you previously used v1.x or V2 Client, run the new `AlexiRay-Setup.bat` once so Chrome registers `com.alexiray.host`.
 
-## Troubleshooting
+## Architecture
 
-Open the log panel at the bottom of the popup, press **Copy** and send the text. Logs never contain your server addresses or keys; *Core log* adds the last lines of Xray's own log (may contain addresses).
-
-## How it works
-
+```text
+Chrome Extension (AlexiRay UI)
+   ├── chrome.proxy (SOCKS5 127.0.0.1:10808, Chrome traffic only)
+   └── Native Messaging ──► host.py (Python 3.8+) ──► Xray-core / Sing-box
 ```
-Chrome extension (UI) ──native messaging──► helper (Python) ──► xray-core (local SOCKS5 127.0.0.1:10808)
-          └──── chrome.proxy ────────────────────────────────────────────────────┘
-```
-
-## Limits
-
-Only Chrome traffic is proxied. Hysteria/TUIC links and Clash YAML subscriptions are not supported. Windows is the primary target; the helper also runs on macOS/Linux but the setup file is Windows-only.
 
 ## License
 
-MIT — © Alex Anderson
+MIT — © Alex Anderson (Alex Project)

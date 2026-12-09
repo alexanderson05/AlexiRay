@@ -2,24 +2,24 @@
 # V2 Client - native messaging host (Python 3.8+, standard library only).
 # Designed by Alex Project.
 #
-# Chrome starts this program through the Native Messaging API. It manages the
-# Xray core (download / update / start / stop) and runs small network tests.
-# Every request is a JSON message; the answer is a JSON message with "ok".
+# Chrome starts this program through the Native Messaging API. It manages
+# Xray-core and Sing-box (download / update / start / stop) and runs small
+# network tests. Every request is a JSON message; the answer has "ok".
 
 import json, os, sys, struct, socket, subprocess, time, re, platform, hashlib
-import zipfile, shutil, tempfile, signal, traceback
+import zipfile, tarfile, shutil, tempfile, signal, traceback
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 HOST_VERSION = "2.0.0"
 IS_WIN = os.name == "nt"
 
-if os.environ.get("V2CLIENT_HOME"):
-    HOME = os.environ["V2CLIENT_HOME"]
+if os.environ.get("ALEXIRAY_HOME"):
+    HOME = os.environ["ALEXIRAY_HOME"]
 elif IS_WIN:
-    HOME = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "V2Client")
+    HOME = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "AlexiRay")
 else:
-    HOME = os.path.join(os.path.expanduser("~"), ".v2client")
+    HOME = os.path.join(os.path.expanduser("~"), ".alexiray")
 
 CORE_DIR = os.path.join(HOME, "core")
 RUN_DIR = os.path.join(HOME, "run")
@@ -27,12 +27,15 @@ os.makedirs(CORE_DIR, exist_ok=True)
 os.makedirs(RUN_DIR, exist_ok=True)
 
 XRAY_BIN = os.path.join(CORE_DIR, "xray.exe" if IS_WIN else "xray")
+SINGBOX_BIN = os.path.join(CORE_DIR, "sing-box.exe" if IS_WIN else "sing-box")
 CONF = os.path.join(RUN_DIR, "config.json")
-PID_FILE = os.path.join(RUN_DIR, "xray.pid")
-XRAY_LOG = os.path.join(RUN_DIR, "xray.log")
+PID_FILE = os.path.join(RUN_DIR, "core.pid")
+LEGACY_PID_FILE = os.path.join(RUN_DIR, "xray.pid")
+ACTIVE_CORE_FILE = os.path.join(RUN_DIR, "active_core")
+CORE_LOG = os.path.join(RUN_DIR, "core.log")
 HOST_LOG = os.path.join(RUN_DIR, "host.log")
 NO_WINDOW = 0x08000000 if IS_WIN else 0
-UA = "V2Client-Host/" + HOST_VERSION
+UA = "AlexiRay-Host/" + HOST_VERSION
 
 _OUT = sys.stdout.buffer
 sys.stdout = sys.stderr  # stray prints must never corrupt the message stream
@@ -72,6 +75,15 @@ def err(code, message):
     return {"ok": False, "code": code, "error": message}
 
 
+def norm_core(name):
+    c = str(name or "xray").strip().lower()
+    return "sing-box" if c in ("sing-box", "singbox", "sb") else "xray"
+
+
+def core_bin(core):
+    return SINGBOX_BIN if norm_core(core) == "sing-box" else XRAY_BIN
+
+
 # ------------------------------------------------------------------ core / process
 
 def core_env():
@@ -85,24 +97,39 @@ def run_quiet(cmd, timeout=15):
                           timeout=timeout, creationflags=NO_WINDOW, env=core_env(), cwd=CORE_DIR)
 
 
-def installed_version():
-    if not os.path.isfile(XRAY_BIN):
+def installed_version(core="xray"):
+    core = norm_core(core)
+    b = core_bin(core)
+    if not os.path.isfile(b):
         return None
     try:
-        out = run_quiet([XRAY_BIN, "version"], 10).stdout.decode("utf-8", "replace")
+        out = run_quiet([b, "version"], 10).stdout.decode("utf-8", "replace")
     except Exception as e:
-        hlog("xray version failed: %s" % e)
+        hlog("%s version failed: %s" % (core, e))
         return None
-    m = re.search(r"Xray\s+v?(\d+(?:\.\d+)+)", out)
+    if core == "sing-box":
+        m = re.search(r"sing-box\s+version\s+v?(\d+(?:\.\d+)+)", out, re.I)
+    else:
+        m = re.search(r"Xray\s+v?(\d+(?:\.\d+)+)", out, re.I)
     return m.group(1) if m else None
 
 
 def read_pid():
+    for path in (PID_FILE, LEGACY_PID_FILE):
+        try:
+            with open(path) as f:
+                return int(f.read().strip())
+        except Exception:
+            pass
+    return None
+
+
+def read_active_core():
     try:
-        with open(PID_FILE) as f:
-            return int(f.read().strip())
+        with open(ACTIVE_CORE_FILE) as f:
+            return norm_core(f.read().strip())
     except Exception:
-        return None
+        return "xray"
 
 
 def pid_alive(pid):
@@ -113,7 +140,8 @@ def pid_alive(pid):
             r = subprocess.run(["tasklist", "/FI", "PID eq %d" % pid, "/FO", "CSV", "/NH"],
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10,
                                creationflags=NO_WINDOW)
-            return b"xray" in r.stdout.lower()
+            out = r.stdout.lower()
+            return b"xray" in out or b"sing-box" in out
         except Exception:
             return False
     try:
@@ -129,7 +157,7 @@ def pid_alive(pid):
         return True
 
 
-def stop_xray():
+def stop_core():
     pid = read_pid()
     stopped = False
     if pid and pid_alive(pid):
@@ -152,10 +180,11 @@ def stop_xray():
                 stopped = True
             except Exception:
                 pass
-    try:
-        os.remove(PID_FILE)
-    except OSError:
-        pass
+    for path in (PID_FILE, LEGACY_PID_FILE, ACTIVE_CORE_FILE):
+        try:
+            os.remove(path)
+        except OSError:
+            pass
     return stopped
 
 
@@ -179,16 +208,16 @@ def tail_file(path, max_bytes=6000):
         return ""
 
 
-# ------------------------------------------------------------------ config builder
+# ------------------------------------------------------------------ Xray config builder
 
-def stream_settings(s):
+def xray_stream_settings(s):
     net = (s.get("net") or "tcp").lower()
     sec = (s.get("security") or "none").lower()
     st = {"network": net}
     if sec == "tls":
         tls = {"serverName": s.get("sni") or s.get("host") or s["server"]}
         if s.get("alpn"):
-            tls["alpn"] = [x for x in s["alpn"].split(",") if x]
+            tls["alpn"] = [x.strip() for x in s["alpn"].split(",") if x.strip()]
         if s.get("fp"):
             tls["fingerprint"] = s["fp"]
         if s.get("allowInsecure"):
@@ -210,7 +239,7 @@ def stream_settings(s):
         st["grpcSettings"] = {"serviceName": s.get("serviceName") or "", "multiMode": s.get("mode") == "multi"}
     elif net in ("h2", "http"):
         st["network"] = "h2"
-        st["httpSettings"] = {"path": path, "host": [h for h in host.split(",") if h]}
+        st["httpSettings"] = {"path": path, "host": [h.strip() for h in host.split(",") if h.strip()]}
     elif net == "httpupgrade":
         st["httpupgradeSettings"] = {"path": path, "host": host}
     elif net in ("xhttp", "splithttp"):
@@ -218,15 +247,20 @@ def stream_settings(s):
         xs = {"path": path, "host": host}
         if s.get("mode"):
             xs["mode"] = s["mode"]
+        if s.get("extra"):
+            try:
+                xs["extra"] = json.loads(s["extra"]) if isinstance(s["extra"], str) else s["extra"]
+            except Exception:
+                pass
         st["xhttpSettings"] = xs
     elif net == "tcp" and s.get("headerType") == "http":
         st["tcpSettings"] = {"header": {"type": "http", "request": {
-            "path": [p for p in path.split(",") if p],
-            "headers": {"Host": [h for h in host.split(",") if h]}}}}
+            "path": [p.strip() for p in path.split(",") if p.strip()],
+            "headers": {"Host": [h.strip() for h in host.split(",") if h.strip()]}}}}
     return st
 
 
-def outbound(s):
+def xray_outbound(s):
     p = s["protocol"]
     addr, port = s["server"], int(s["port"])
     if p == "vmess":
@@ -242,14 +276,14 @@ def outbound(s):
     elif p == "ss":
         settings = {"servers": [{"address": addr, "port": port, "method": s["method"], "password": s["password"]}]}
     else:
-        raise ValueError("Unsupported protocol: %s" % p)
+        raise ValueError("Xray does not support protocol '%s'. Switch core to Sing-box in Settings." % p)
     ob = {"tag": "proxy", "protocol": "shadowsocks" if p == "ss" else p, "settings": settings}
     if p != "ss":
-        ob["streamSettings"] = stream_settings(s)
+        ob["streamSettings"] = xray_stream_settings(s)
     return ob
 
 
-def build_config(s, port, mode, direct_domains):
+def build_xray_config(s, port, mode, direct_domains):
     direct_ip = ["geoip:private"]
     direct_dom = []
     strategy = "AsIs"
@@ -270,35 +304,199 @@ def build_config(s, port, mode, direct_domains):
         "inbounds": [{
             "tag": "socks-in", "listen": "127.0.0.1", "port": int(port), "protocol": "socks",
             "settings": {"auth": "noauth", "udp": True, "ip": "127.0.0.1"},
-            "sniffing": {"enabled": True, "destOverride": ["http", "tls"], "routeOnly": True},
+            "sniffing": {"enabled": True, "destOverride": ["http", "tls", "quic"], "routeOnly": True},
         }],
-        "outbounds": [outbound(s), {"tag": "direct", "protocol": "freedom"},
+        "outbounds": [xray_outbound(s), {"tag": "direct", "protocol": "freedom"},
                       {"tag": "block", "protocol": "blackhole"}],
         "routing": {"domainStrategy": strategy, "rules": rules},
+    }
+
+
+# ------------------------------------------------------------------ Sing-box config builder (1.12+)
+
+def sb_tls(s, force_tls=False):
+    sec = (s.get("security") or "none").lower()
+    if sec == "none" and not force_tls:
+        return None
+    tls = {
+        "enabled": True,
+        "server_name": s.get("sni") or s.get("host") or s["server"],
+    }
+    if s.get("alpn"):
+        alpn = [x.strip() for x in s["alpn"].split(",") if x.strip()]
+        if alpn:
+            tls["alpn"] = alpn
+    if s.get("allowInsecure"):
+        tls["insecure"] = True
+    fp = s.get("fp") or ("chrome" if sec == "reality" else "")
+    if fp:
+        tls["utls"] = {"enabled": True, "fingerprint": fp}
+    if sec == "reality":
+        tls["reality"] = {
+            "enabled": True,
+            "public_key": s.get("pbk") or "",
+            "short_id": s.get("sid") or "",
+        }
+    return tls
+
+
+def sb_transport(s):
+    net = (s.get("net") or "tcp").lower()
+    host = s.get("host") or ""
+    path = s.get("path") or "/"
+    if net == "ws":
+        tr = {"type": "ws", "path": path}
+        if host:
+            tr["headers"] = {"Host": host}
+        return tr
+    if net == "grpc":
+        return {"type": "grpc", "service_name": s.get("serviceName") or ""}
+    if net in ("h2", "http"):
+        tr = {"type": "http", "path": path}
+        hosts = [h.strip() for h in host.split(",") if h.strip()]
+        if hosts:
+            tr["host"] = hosts
+        return tr
+    if net == "httpupgrade":
+        tr = {"type": "httpupgrade", "path": path}
+        if host:
+            tr["host"] = host
+        return tr
+    if net in ("xhttp", "splithttp"):
+        raise ValueError("Sing-box does not support XHTTP/SplitHTTP. Switch core to Xray in Settings.")
+    return None
+
+
+def sb_outbound(s):
+    p = s["protocol"]
+    addr, port = s["server"], int(s["port"])
+    if p == "vless":
+        ob = {"type": "vless", "tag": "proxy", "server": addr, "server_port": port, "uuid": s["uuid"]}
+        if s.get("flow"):
+            ob["flow"] = s["flow"]
+        tls = sb_tls(s)
+        if tls:
+            ob["tls"] = tls
+        tr = sb_transport(s)
+        if tr:
+            ob["transport"] = tr
+        return ob
+    if p == "vmess":
+        ob = {
+            "type": "vmess", "tag": "proxy", "server": addr, "server_port": port,
+            "uuid": s["uuid"], "security": s.get("cipher") or "auto",
+            "alter_id": int(s.get("aid") or 0),
+        }
+        tls = sb_tls(s)
+        if tls:
+            ob["tls"] = tls
+        tr = sb_transport(s)
+        if tr:
+            ob["transport"] = tr
+        return ob
+    if p == "trojan":
+        ob = {"type": "trojan", "tag": "proxy", "server": addr, "server_port": port, "password": s["password"]}
+        tls = sb_tls(s, force_tls=(s.get("security") != "none"))
+        if tls:
+            ob["tls"] = tls
+        tr = sb_transport(s)
+        if tr:
+            ob["transport"] = tr
+        return ob
+    if p == "ss":
+        return {
+            "type": "shadowsocks", "tag": "proxy", "server": addr, "server_port": port,
+            "method": s["method"], "password": s["password"],
+        }
+    if p in ("hysteria2", "hy2"):
+        ob = {"type": "hysteria2", "tag": "proxy", "server": addr, "server_port": port, "password": s.get("password") or ""}
+        if s.get("obfs") and s.get("obfsPassword"):
+            ob["obfs"] = {"type": s["obfs"], "password": s["obfsPassword"]}
+        ob["tls"] = sb_tls(s, force_tls=True)
+        return ob
+    if p == "tuic":
+        ob = {
+            "type": "tuic", "tag": "proxy", "server": addr, "server_port": port,
+            "uuid": s["uuid"], "password": s.get("password") or "",
+            "congestion_control": s.get("congestionControl") or "bbr",
+            "udp_relay_mode": s.get("udpRelayMode") or "native",
+        }
+        ob["tls"] = sb_tls(s, force_tls=True)
+        return ob
+    raise ValueError("Unsupported protocol: %s" % p)
+
+
+def build_singbox_config(s, port, mode, direct_domains):
+    direct_suffixes = []
+    if mode == "bypass-ir":
+        direct_suffixes.append(".ir")
+    for d in direct_domains or []:
+        d = str(d).strip().lstrip("*.").lower()
+        if d:
+            direct_suffixes.append(d if d.startswith(".") else "." + d)
+    rules = [
+        {"action": "sniff"},
+        {"protocol": "dns", "action": "hijack-dns"},
+        {"ip_is_private": True, "outbound": "direct"},
+    ]
+    if direct_suffixes:
+        rules.append({"domain_suffix": direct_suffixes, "outbound": "direct"})
+    return {
+        "log": {"level": "warn", "timestamp": True},
+        "dns": {
+            "servers": [
+                {"tag": "dns-remote", "type": "https", "server": "1.1.1.1", "detour": "proxy"},
+                {"tag": "dns-local", "type": "local"},
+            ],
+            "final": "dns-remote",
+        },
+        "inbounds": [{
+            "type": "socks",
+            "tag": "socks-in",
+            "listen": "127.0.0.1",
+            "listen_port": int(port),
+        }],
+        "outbounds": [
+            sb_outbound(s),
+            {"type": "direct", "tag": "direct"},
+        ],
+        "route": {
+            "rules": rules,
+            "final": "proxy",
+            "default_domain_resolver": "dns-local",
+        },
     }
 
 
 def do_start(msg):
     s = msg.get("server") or {}
     port = int(msg.get("socksPort") or 10808)
-    if not os.path.isfile(XRAY_BIN):
-        return err("core_missing", "The Xray core is not installed yet.")
-    stop_xray()
+    core = norm_core(msg.get("core"))
+    b = core_bin(core)
+    if not os.path.isfile(b):
+        return err("core_missing", "The %s core is not installed yet." % ("Sing-box" if core == "sing-box" else "Xray"))
+    stop_core()
     if port_open(port):
         return err("port_busy", "Port %d is already in use by another program. Change the port in Settings." % port)
     try:
-        cfg = build_config(s, port, msg.get("mode") or "global", msg.get("directDomains") or [])
+        if core == "sing-box":
+            cfg = build_singbox_config(s, port, msg.get("mode") or "global", msg.get("directDomains") or [])
+        else:
+            cfg = build_xray_config(s, port, msg.get("mode") or "global", msg.get("directDomains") or [])
     except Exception as e:
         return err("config_build", "Could not build the config: %s" % e)
     with open(CONF, "w", encoding="utf-8") as f:
-        json.dump(cfg, f)
-    t = run_quiet([XRAY_BIN, "run", "-test", "-c", CONF], 25)
+        json.dump(cfg, f, indent=2)
+    test_cmd = [b, "check", "-c", CONF] if core == "sing-box" else [b, "run", "-test", "-c", CONF]
+    t = run_quiet(test_cmd, 25)
     if t.returncode != 0:
-        return err("config_invalid", "Xray rejected the config: " + t.stdout.decode("utf-8", "replace")[-500:].strip())
-    logf = open(XRAY_LOG, "ab")
-    logf.write(("\n--- start %s ---\n" % time.strftime("%Y-%m-%d %H:%M:%S")).encode())
+        return err("config_invalid", "%s rejected the config: %s" % (
+            "Sing-box" if core == "sing-box" else "Xray",
+            t.stdout.decode("utf-8", "replace")[-500:].strip()))
+    logf = open(CORE_LOG, "ab")
+    logf.write(("\n--- start %s (%s) ---\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), core)).encode())
     logf.flush()
-    args = [XRAY_BIN, "run", "-c", CONF]
+    args = [b, "run", "-c", CONF]
     kw = dict(stdin=subprocess.DEVNULL, stdout=logf, stderr=subprocess.STDOUT, cwd=CORE_DIR, env=core_env())
     if IS_WIN:
         base = 0x08000000 | 0x00000200  # CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
@@ -310,6 +508,8 @@ def do_start(msg):
         p = subprocess.Popen(args, start_new_session=True, **kw)
     with open(PID_FILE, "w") as f:
         f.write(str(p.pid))
+    with open(ACTIVE_CORE_FILE, "w") as f:
+        f.write(core)
     deadline = time.time() + 6
     ready = False
     while time.time() < deadline and p.poll() is None:
@@ -318,12 +518,14 @@ def do_start(msg):
             break
         time.sleep(0.15)
     if p.poll() is not None:
-        return err("core_exited", "Xray stopped right after starting: " + tail_file(XRAY_LOG, 800).strip()[-500:])
+        return err("core_exited", "%s stopped right after starting: %s" % (
+            "Sing-box" if core == "sing-box" else "Xray",
+            tail_file(CORE_LOG, 800).strip()[-500:]))
     if not ready:
-        stop_xray()
-        return err("port_timeout", "Xray did not open the local port in time.")
-    hlog("xray started pid=%s port=%s" % (p.pid, port))
-    return ok(pid=p.pid, port=port)
+        stop_core()
+        return err("port_timeout", "%s did not open the local port in time." % ("Sing-box" if core == "sing-box" else "Xray"))
+    hlog("%s started pid=%s port=%s" % (core, p.pid, port))
+    return ok(pid=p.pid, port=port, core=core)
 
 
 # ------------------------------------------------------------------ core download / update
@@ -332,7 +534,7 @@ def vt(v):
     return tuple(int(x) for x in re.findall(r"\d+", v or ""))
 
 
-def asset_name():
+def xray_asset_name():
     m = platform.machine().lower()
     bits64 = struct.calcsize("P") == 8
     arm = m in ("arm64", "aarch64")
@@ -347,19 +549,43 @@ def asset_name():
     return "Xray-linux-64.zip" if bits64 else "Xray-linux-32.zip"
 
 
+def singbox_asset_name(ver):
+    m = platform.machine().lower()
+    bits64 = struct.calcsize("P") == 8
+    arm = m in ("arm64", "aarch64")
+    if IS_WIN:
+        arch = "arm64" if arm else ("amd64" if bits64 else "386")
+        return "sing-box-%s-windows-%s.zip" % (ver, arch)
+    if sys.platform == "darwin":
+        arch = "arm64" if arm else "amd64"
+        return "sing-box-%s-darwin-%s.tar.gz" % (ver, arch)
+    arch = "arm64" if arm else ("amd64" if bits64 else "386")
+    return "sing-box-%s-linux-%s.tar.gz" % (ver, arch)
+
+
 def http_open(url, timeout=30):
     req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/vnd.github+json, */*"})
     return urllib.request.urlopen(req, timeout=timeout)
 
 
-def latest_release():
-    with http_open("https://api.github.com/repos/XTLS/Xray-core/releases/latest", 20) as r:
-        j = json.loads(r.read().decode("utf-8"))
-    return j["tag_name"], {a["name"]: a["browser_download_url"] for a in j.get("assets", [])}
+def latest_release(repo):
+    try:
+        with http_open("https://api.github.com/repos/%s/releases/latest" % repo, 20) as r:
+            j = json.loads(r.read().decode("utf-8"))
+        return j["tag_name"], {a["name"]: a["browser_download_url"] for a in j.get("assets", [])}
+    except Exception as api_err:
+        # Fallback: follow /releases/latest redirect to avoid GitHub API rate limits
+        hlog("GitHub API failed for %s (%s), trying redirect fallback" % (repo, api_err))
+        with http_open("https://github.com/%s/releases/latest" % repo, 20) as r:
+            final_url = r.geturl()
+        m = re.search(r"/releases/tag/([^/?#]+)", final_url)
+        if not m:
+            raise api_err
+        return m.group(1), {}
 
 
-def download(url, dest, progress):
-    with http_open(url, 60) as r, open(dest, "wb") as f:
+def download(url, dest, progress, label):
+    with http_open(url, 90) as r, open(dest, "wb") as f:
         total = int(r.headers.get("Content-Length") or 0)
         done, last = 0, -10
         while True:
@@ -372,7 +598,7 @@ def download(url, dest, progress):
                 pct = int(done * 100 / total)
                 if pct - last >= 4:
                     last = pct
-                    progress("download", pct, "Downloading Xray core... %d%%" % pct)
+                    progress("download", pct, "Downloading %s... %d%%" % (label, pct))
 
 
 def verify_sha256(path, url):
@@ -391,36 +617,13 @@ def verify_sha256(path, url):
     return h.hexdigest().lower() == m.group(1).lower()
 
 
-def do_core_update(msg, progress):
-    force = bool(msg.get("force"))
-    cur = installed_version()
-    tag, assets, latest = None, {}, None
-    try:
-        tag, assets = latest_release()
-        latest = tag.lstrip("v")
-    except Exception as e:
-        hlog("release check failed: %s" % e)
-        if cur:
-            return ok(updated=False, version=cur, latest=None,
-                      warn="Could not check for updates (offline or GitHub unreachable).")
-    if cur and latest and not force and vt(cur) >= vt(latest):
-        return ok(updated=False, version=cur, latest=latest)
-    name = asset_name()
-    url = assets.get(name) or ("https://github.com/XTLS/Xray-core/releases/latest/download/" + name)
-    progress("download", 0, "Downloading Xray core...")
-    tmp = tempfile.mkdtemp(prefix="v2c_", dir=HOME)
-    try:
-        zpath = os.path.join(tmp, name)
-        download(url, zpath, progress)
-        good = verify_sha256(zpath, url)
-        if good is False:
-            return err("checksum", "Downloaded file failed the SHA-256 check. Try again.")
-        progress("install", 100, "Installing...")
-        was_running = pid_alive(read_pid())
-        stop_xray()
-        wanted = {"xray", "xray.exe", "geoip.dat", "geosite.dat"}
-        with zipfile.ZipFile(zpath) as z:
+def extract_archive(apath, wanted_names):
+    wanted = {w.lower() for w in wanted_names}
+    if apath.endswith(".zip"):
+        with zipfile.ZipFile(apath) as z:
             for info in z.infolist():
+                if info.is_dir():
+                    continue
                 base = os.path.basename(info.filename)
                 if base.lower() not in wanted:
                     continue
@@ -428,17 +631,69 @@ def do_core_update(msg, progress):
                 with z.open(info) as src, open(target + ".new", "wb") as dst:
                     shutil.copyfileobj(src, dst)
                 os.replace(target + ".new", target)
-        if not IS_WIN:
-            os.chmod(XRAY_BIN, 0o755)
+    else:
+        with tarfile.open(apath, "r:gz") as t:
+            for member in t.getmembers():
+                if not member.isfile():
+                    continue
+                base = os.path.basename(member.name)
+                if base.lower() not in wanted:
+                    continue
+                target = os.path.join(CORE_DIR, base)
+                src = t.extractfile(member)
+                if src is None:
+                    continue
+                with src, open(target + ".new", "wb") as dst:
+                    shutil.copyfileobj(src, dst)
+                os.replace(target + ".new", target)
+
+
+def do_core_update(msg, progress):
+    core = norm_core(msg.get("core"))
+    label = "Sing-box" if core == "sing-box" else "Xray core"
+    repo = "SagerNet/sing-box" if core == "sing-box" else "XTLS/Xray-core"
+    force = bool(msg.get("force"))
+    cur = installed_version(core)
+    tag, assets, latest = None, {}, None
+    try:
+        tag, assets = latest_release(repo)
+        latest = tag.lstrip("v")
     except Exception as e:
-        hlog("core install failed: %s\n%s" % (e, traceback.format_exc()))
-        return err("download_failed", "Could not download/install the core: %s" % e)
+        hlog("%s release check failed: %s" % (core, e))
+        if cur:
+            return ok(updated=False, core=core, version=cur, latest=None,
+                      warn="Could not check for updates (offline or GitHub unreachable).")
+        return err("download_failed", "Could not reach GitHub for %s: %s" % (label, e))
+    if cur and latest and not force and vt(cur) >= vt(latest):
+        return ok(updated=False, core=core, version=cur, latest=latest)
+
+    name = singbox_asset_name(latest) if core == "sing-box" else xray_asset_name()
+    url = assets.get(name) or ("https://github.com/%s/releases/download/%s/%s" % (repo, tag, name))
+    progress("download", 0, "Downloading %s..." % label)
+    tmp = tempfile.mkdtemp(prefix="v2c_", dir=HOME)
+    try:
+        apath = os.path.join(tmp, name)
+        download(url, apath, progress, label)
+        good = verify_sha256(apath, url) if core == "xray" else None
+        if good is False:
+            return err("checksum", "Downloaded file failed the SHA-256 check. Try again.")
+        progress("install", 100, "Installing %s..." % label)
+        was_running = pid_alive(read_pid()) and read_active_core() == core
+        if was_running:
+            stop_core()
+        wanted = {"sing-box", "sing-box.exe"} if core == "sing-box" else {"xray", "xray.exe", "geoip.dat", "geosite.dat"}
+        extract_archive(apath, wanted)
+        if not IS_WIN:
+            os.chmod(core_bin(core), 0o755)
+    except Exception as e:
+        hlog("%s install failed: %s\n%s" % (core, e, traceback.format_exc()))
+        return err("download_failed", "Could not download/install %s: %s" % (label, e))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-    new = installed_version()
+    new = installed_version(core)
     if not new:
-        return err("core_broken", "The core was installed but does not run. Antivirus may have blocked it.")
-    return ok(updated=True, version=new, latest=latest or new, wasRunning=was_running, verified=good)
+        return err("core_broken", "%s was installed but does not run. Antivirus may have blocked it." % label)
+    return ok(updated=True, core=core, version=new, latest=latest or new, wasRunning=was_running, verified=good)
 
 
 # ------------------------------------------------------------------ tests
@@ -469,23 +724,28 @@ def handle(msg, progress):
         return ok(hostVersion=HOST_VERSION, os=platform.system(), arch=platform.machine(),
                   python=platform.python_version(), home=HOME)
     if a == "core_status":
-        v = installed_version()
-        return ok(installed=bool(v), version=v, running=pid_alive(read_pid()))
+        core = norm_core(msg.get("core"))
+        xv = installed_version("xray")
+        sv = installed_version("sing-box")
+        v = sv if core == "sing-box" else xv
+        return ok(installed=bool(v), version=v, core=core,
+                  xrayVersion=xv, singboxVersion=sv, running=pid_alive(read_pid()))
     if a == "core_update":
         return do_core_update(msg, progress)
     if a == "start":
         return do_start(msg)
     if a == "stop":
-        return ok(stopped=stop_xray())
+        return ok(stopped=stop_core())
     if a == "status":
         pid = read_pid()
         alive = pid_alive(pid)
         port = msg.get("socksPort")
-        return ok(running=alive, pid=pid, portOpen=port_open(port) if (alive and port) else False)
+        return ok(running=alive, pid=pid, core=read_active_core(),
+                  portOpen=port_open(port) if (alive and port) else False)
     if a == "tcping":
         return do_tcping(msg)
     if a == "get_log":
-        return ok(core=tail_file(XRAY_LOG, 5000), host=tail_file(HOST_LOG, 3000))
+        return ok(core=tail_file(CORE_LOG, 5000), host=tail_file(HOST_LOG, 3000))
     return err("unknown_action", "Unknown action: %s" % a)
 
 

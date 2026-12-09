@@ -47,13 +47,47 @@ function parseUrlLink(link, proto) {
     sni: q.sni || q.peer || '', host: q.host || '', path: q.path || '',
     alpn: q.alpn || '', fp: q.fp || '', pbk: q.pbk || '', sid: q.sid || '', spx: q.spx || '',
     flow: q.flow || '', encryption: q.encryption || 'none', headerType: q.headerType || '',
-    serviceName: q.serviceName || q.path || '', mode: q.mode || '',
-    allowInsecure: q.allowInsecure === '1' || q.allowInsecure === 'true' || q.insecure === '1',
+    serviceName: q.serviceName || q.path || '', mode: q.mode || '', extra: q.extra || '',
+    allowInsecure: q.allowInsecure === '1' || q.allowInsecure === 'true' || q.insecure === '1' || q.allow_insecure === '1',
   };
   const user = safeDecode(u.username);
   if (proto === 'vless') o.uuid = user; else o.password = user;
   if (!o.server || !(o.uuid || o.password)) throw new Error('invalid link');
   return finalize(o, link);
+}
+
+function parseHysteria2(link) {
+  const u = new URL(link.replace(/^hy2:\/\//i, 'hysteria2://'));
+  const q = Object.fromEntries(u.searchParams);
+  const password = safeDecode(u.username) + (u.password ? ':' + safeDecode(u.password) : '');
+  const server = u.hostname.replace(/^\[|\]$/g, '');
+  if (!server) throw new Error('invalid hysteria2');
+  return finalize({
+    protocol: 'hysteria2', name: safeDecode(u.hash.slice(1)),
+    server, port: +u.port || 443, password,
+    net: 'udp', security: 'tls',
+    sni: q.sni || q.peer || '', alpn: q.alpn || '',
+    obfs: q.obfs || '', obfsPassword: q['obfs-password'] || '',
+    allowInsecure: q.insecure === '1' || q.allowInsecure === '1' || q.allowInsecure === 'true',
+  }, link);
+}
+
+function parseTuic(link) {
+  const u = new URL(link);
+  const q = Object.fromEntries(u.searchParams);
+  const uuid = safeDecode(u.username);
+  const password = safeDecode(u.password);
+  const server = u.hostname.replace(/^\[|\]$/g, '');
+  if (!server || !uuid) throw new Error('invalid tuic');
+  return finalize({
+    protocol: 'tuic', name: safeDecode(u.hash.slice(1)),
+    server, port: +u.port || 443, uuid, password,
+    net: 'udp', security: 'tls',
+    sni: q.sni || '', alpn: q.alpn || 'h3',
+    congestionControl: q.congestion_control || 'bbr',
+    udpRelayMode: q.udp_relay_mode || 'native',
+    allowInsecure: q.allow_insecure === '1' || q.insecure === '1' || q.allowInsecure === '1',
+  }, link);
 }
 
 function parseSS(link) {
@@ -88,6 +122,8 @@ function parseLink(link) {
   if (sc === 'vmess') return parseVmess(link);
   if (sc === 'vless' || sc === 'trojan') return parseUrlLink(link, sc);
   if (sc === 'ss') return parseSS(link);
+  if (sc === 'hysteria2' || sc === 'hy2') return parseHysteria2(link);
+  if (sc === 'tuic') return parseTuic(link);
   throw new Error('unsupported:' + sc);
 }
 
